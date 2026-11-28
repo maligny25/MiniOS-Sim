@@ -32,8 +32,8 @@ typedef struct {
 
 int load_processes(const char *filepath, Process procs[], int *count);
 
-int run_scheduler(Process procs[], int count, const char *policy, int trace, int csv);
+int run_scheduler(Process procs[], int count, const char *policy, int quantum, int switch_cost, int aging, int trace, int csv);
 
-int run_compare(const Process orig_procs[], int count);
+int run_compare(const Process orig_procs[], int count , int quantum, int switch_cost, int aging);
 
 #endif

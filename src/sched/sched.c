@@ -13,7 +13,7 @@ int load_processes(const char *filepath, Process procs[], int *count) {
     FILE *fp= fopen(filepath,"r");
 
     if (fp == NULL) {
-        fprintf(stderr,"File can not be opened.\n");
+        fprintf(stderr,"Error: Cannot open file '%s'\n",filepath);
         return 1;
     }
 
@@ -95,12 +95,12 @@ static void sort_by_pid(Process procs[], int count) {
     }
 }
 
-static int simulate_core(Process procs[], int count, const char *policy, int trace, int csv, int quiet,
+static int simulate_core(Process procs[], int count, const char *policy, int quantum, int switch_cost, int aging, int trace, int csv, int quiet,
                          double *out_turn, double *out_wait, double *out_resp) {
     if(strcmp(policy, "fcfs") != 0 &&
        strcmp(policy, "sjf") != 0 &&
        strcmp(policy, "srtf") != 0 &&
-       strcmp(policy, "priority") != 0 &&
+       strcmp(policy, "prio") != 0 &&
        strcmp(policy, "rr") != 0) {
        fprintf(stderr, "Error: Unknown scheduling policy '%s'\n", policy);
        return 1;
@@ -115,19 +115,24 @@ static int simulate_core(Process procs[], int count, const char *policy, int tra
     int tick = 0;
     int terminated_count = 0;
     int running_idx = -1;
+    int last_proc_idx = -1;
+    int pending_idx = -1;
+    int switch_rem = 0;
+    int context_switches = 0;
+    int busy_ticks = 0;
 
     while(terminated_count < count) {
         for (int i = 0; i < count; i++) {
             if (procs[i].state == STATE_NEW && procs[i].arrival == tick) {
                 procs[i].state = STATE_READY;
                 procs[i].ready_enter_time = tick;
-                if (trace) printf("[tick %d] %s arrived -> READY\n", tick, procs[i].pid);
+                if (trace) printf("t=%d %s NEW -> READY\n", tick, procs[i].pid);
             } else if (procs[i].state == STATE_WAITING && procs[i].remaining_time == 0) {
                 procs[i].curr_burst_idx++;
                 procs[i].remaining_time = procs[i].bursts[procs[i].curr_burst_idx];
                 procs[i].state = STATE_READY;
                 procs[i].ready_enter_time = tick;
-                if (trace) printf("[tick %d] %s I/O done -> READY\n", tick, procs[i].pid);
+                if (trace) printf("t=%d %s WAITING -> READY\n", tick, procs[i].pid);
             }
         }
 
@@ -136,26 +141,26 @@ static int simulate_core(Process procs[], int count, const char *policy, int tra
                 for (int i = 0; i < count; i++) {
                     if (procs[i].state == STATE_READY &&
                         procs[i].remaining_time < procs[running_idx].remaining_time) {
-                        if (trace) printf("[tick %d] %s preempted by %s -> READY\n", tick, procs[running_idx].pid, procs[i].pid);
+                        if (trace) printf("t=%d %s RUNNING -> READY\n", tick, procs[running_idx].pid);
                         procs[running_idx].state = STATE_READY;
                         procs[running_idx].ready_enter_time = tick;
                         running_idx = -1;
                         break;
                     }
                 }
-            } else if(strcmp(policy, "priority") == 0) {
+            } else if(strcmp(policy, "prio") == 0) {
                 for (int i = 0; i < count; i++) {
                     if (procs[i].state == STATE_READY &&
                         procs[i].curr_priority < procs[running_idx].curr_priority) {
-                        if (trace) printf("[tick %d] %s preempted by %s -> READY\n", tick, procs[running_idx].pid, procs[i].pid);
+                        if (trace) printf("t=%d %s RUNNING -> READY\n", tick, procs[running_idx].pid);
                         procs[running_idx].state = STATE_READY;
                         procs[running_idx].ready_enter_time = tick;
                         running_idx = -1;
                         break;
                     }
                 }
-            } else if (strcmp(policy, "rr") == 0 && rr_slice == 4) {
-                if (trace) printf("[tick %d] %s quantum expired -> READY\n", tick, procs[running_idx].pid);
+            } else if (strcmp(policy, "rr") == 0 && rr_slice == quantum) {
+                if (trace) printf("t=%d %s RUNNING -> READY\n", tick, procs[running_idx].pid);
                 procs[running_idx].state = STATE_READY;
                 procs[running_idx].ready_enter_time = tick;
                 running_idx = -1;
@@ -169,68 +174,109 @@ static int simulate_core(Process procs[], int count, const char *policy, int tra
                 procs[running_idx].state = STATE_TERMINATED;
                 procs[running_idx].finish_time = tick;
                 terminated_count++;
-                if (trace) printf("[tick %d] %s terminated\n", tick, procs[running_idx].pid);
+                if (trace) printf("t=%d %s RUNNING -> TERMINATED\n", tick, procs[running_idx].pid);
             } else {
                 procs[running_idx].state = STATE_WAITING;
                 procs[running_idx].remaining_time = procs[running_idx].bursts[procs[running_idx].curr_burst_idx];
-                if (trace) printf("[tick %d] %s CPU burst done -> WAITING (I/O=%d)\n", tick, procs[running_idx].pid, procs[running_idx].remaining_time);
+                if (trace) printf("t=%d %s RUNNING -> WAITING\n", tick, procs[running_idx].pid);
             }
             running_idx = -1;
             rr_slice = 0;
         }
 
         if (running_idx == -1 && terminated_count < count) {
-            int best_idx = -1;
-            for (int i = 0; i < count; i++) {
-                if (procs[i].state != STATE_READY) continue;
+            if (switch_rem > 0) {
+                switch_rem--;
+                if (switch_rem == 0 && pending_idx != -1) {
+                    running_idx = pending_idx;
+                    pending_idx = -1;
+                    procs[running_idx].state = STATE_RUNNING;
+                    last_proc_idx = running_idx;
+                    rr_slice = 0;
+                    if (procs[running_idx].first_run_time == -1) {
+                        procs[running_idx].first_run_time = tick;
+                    }
+                    if (trace) printf("t=%d %s READY -> RUNNING\n", tick, procs[running_idx].pid);
+                }
+            } else {
+                int best_idx = -1;
+                for (int i = 0; i < count; i++) {
+                    if (procs[i].state != STATE_READY) continue;
 
-                if (best_idx == -1) {
-                    best_idx = i;
-                    continue;
+                    if (best_idx == -1) {
+                        best_idx = i;
+                        continue;
+                    }
+
+                    int take_new = 0;
+                    if (strcmp(policy, "fcfs") == 0 || strcmp(policy, "rr") == 0) {
+                        if (procs[i].ready_enter_time < procs[best_idx].ready_enter_time ||
+                            (procs[i].ready_enter_time == procs[best_idx].ready_enter_time &&
+                            strcmp(procs[i].pid, procs[best_idx].pid) < 0))
+                            take_new = 1;
+                    } else if (strcmp(policy, "sjf") == 0 || strcmp(policy, "srtf") == 0) {
+                        if (procs[i].remaining_time < procs[best_idx].remaining_time ||
+                            (procs[i].remaining_time == procs[best_idx].remaining_time &&
+                             (procs[i].ready_enter_time < procs[best_idx].ready_enter_time ||
+                              (procs[i].ready_enter_time == procs[best_idx].ready_enter_time &&
+                               strcmp(procs[i].pid, procs[best_idx].pid) < 0))))
+                            take_new = 1;
+                    } else if (strcmp(policy, "prio") == 0) {
+                        if (procs[i].curr_priority < procs[best_idx].curr_priority ||
+                            (procs[i].curr_priority == procs[best_idx].curr_priority &&
+                            (procs[i].ready_enter_time < procs[best_idx].ready_enter_time ||
+                              (procs[i].ready_enter_time == procs[best_idx].ready_enter_time &&
+                               strcmp(procs[i].pid, procs[best_idx].pid) < 0))))
+                            take_new = 1;
+                    }
+
+                    if (take_new) best_idx = i;
                 }
 
-                int take_new = 0;
-                if (strcmp(policy, "fcfs") == 0 || strcmp(policy, "rr") == 0) {
-                    if (procs[i].ready_enter_time < procs[best_idx].ready_enter_time)
-                        take_new = 1;
-                } else if (strcmp(policy, "sjf") == 0 || strcmp(policy, "srtf") == 0) {
-                    if (procs[i].remaining_time < procs[best_idx].remaining_time ||
-                        (procs[i].remaining_time == procs[best_idx].remaining_time &&
-                         procs[i].ready_enter_time < procs[best_idx].ready_enter_time))
-                         take_new = 1;
-                } else if (strcmp(policy, "priority") == 0) {
-                    if (procs[i].curr_priority < procs[best_idx].curr_priority ||
-                        (procs[i].curr_priority == procs[best_idx].curr_priority &&
-                        procs[i].ready_enter_time < procs[best_idx].ready_enter_time))
-                        take_new = 1;
-                }
+                if (best_idx != -1) {
+                    int is_switch = (last_proc_idx != -1 && last_proc_idx != best_idx);
+                    if (is_switch) context_switches++;
 
-                if (take_new) best_idx = i;
-            }
-
-            if (best_idx != -1) {
-                running_idx = best_idx;
-                procs[running_idx].state = STATE_RUNNING;
-                rr_slice = 0;
-                if (procs[running_idx].first_run_time == -1) {
-                    procs[running_idx].first_run_time = tick;
+                    if (is_switch && switch_cost > 0) {
+                        pending_idx = best_idx;
+                        switch_rem = switch_cost - 1;
+                        if (switch_rem == 0) {
+                            running_idx = pending_idx;
+                            pending_idx = -1;
+                            procs[running_idx].state = STATE_RUNNING;
+                            last_proc_idx = running_idx;
+                            rr_slice = 0;
+                            if (procs[running_idx].first_run_time == -1) {
+                                procs[running_idx].first_run_time = tick;
+                            }
+                            if (trace) printf("t=%d %s READY -> RUNNING\n", tick, procs[running_idx].pid);
+                        }
+                    } else {
+                            running_idx = best_idx;
+                            procs[running_idx].state = STATE_RUNNING;
+                            last_proc_idx = running_idx;
+                            rr_slice = 0;
+                            if (procs[running_idx].first_run_time == -1) {
+                                procs[running_idx].first_run_time = tick;
+                            }
+                            if (trace) printf("t=%d %s READY -> RUNNING\n", tick, procs[running_idx].pid);
+                    }
                 }
-                if (trace) printf("[tick %d] dispatch %s (rem=%d, prio=%d)\n", tick, procs[running_idx].pid, procs[running_idx].remaining_time, procs[running_idx].curr_priority);
             }
         }
 
         for (int i = 0; i < count; i++) {
             if (procs[i].state == STATE_READY) {
                 procs[i].waiting_time++;
-                if (strcmp(policy, "priority") == 0 &&
-                    procs[i].waiting_time % 5 == 0 &&
+                if (strcmp(policy, "prio") == 0 && aging > 0 &&
+                    procs[i].waiting_time % aging == 0 &&
                     procs[i].curr_priority > 0) {
                     procs[i].curr_priority--;
-                    if (trace) printf("[tick %d] %s aged -> prio=%d\n", tick + 1, procs[i].pid, procs[i].curr_priority);
                 }
             } else if (procs[i].state == STATE_RUNNING){
                 procs[i].remaining_time--;
                 rr_slice++;
+                busy_ticks++;
             } else if (procs[i].state == STATE_WAITING) {
                 procs[i].remaining_time--;
             }
@@ -272,7 +318,7 @@ static int simulate_core(Process procs[], int count, const char *policy, int tra
     if (quiet) return 0;
     
     if (csv) {
-        printf("pid,arrival,finish,turnaround,waiting,response\n");
+        printf("pid,arrival,completion,turnaround,waiting,response\n");
         for (int i = 0; i < count; i++){
             int turnaround = procs[i].finish_time - procs[i].arrival;
             int response = procs[i].first_run_time - procs[i].arrival;
@@ -283,25 +329,40 @@ static int simulate_core(Process procs[], int count, const char *policy, int tra
         return 0;
     }
 
-    printf("Gantt: ");
+    printf("Gantt: | ");
     for (int i = 0; i < gantt_count; i++) {
-        printf("%s %d-%d%s", gantt[i].pid, gantt[i].start, gantt[i].end,
-        (i < gantt_count - 1) ? " | " : "\n");
+        printf("%s %d-%d | ", gantt[i].pid, gantt[i].start, gantt[i].end);
     }
-    
+    printf("\n\n");
+
+    printf("%-8s %8s %10s %10s %8s %8s\n",
+           "PID", "Arrival", "Completion", "Turnaround", "Waiting", "Response");
+    for (int i = 0; i < count; i++) {
+        int turnaround = procs[i].finish_time - procs[i].arrival;
+        int response = procs[i].first_run_time - procs[i].arrival;
+        printf("%-8s %8d %10d %10d %8d %8d\n",
+               procs[i].pid, procs[i].arrival, procs[i].finish_time,
+               turnaround, procs[i].waiting_time, response);
+    }
+    printf("\n");
+
+    double util = (tick > 0) ? ((double)busy_ticks /tick) * 100.0 : 0.0;
+    double throughput = (tick > 0) ? ((double)count /tick) * 100.0 : 0.0;
 
     printf("Avg Turnaround: %.2f | Avg Waiting: %.2f | Avg Response: %.2f\n",
-            sum_turn / count, sum_wait / count, sum_resp / count);
-
+           sum_turn / count, sum_wait / count, sum_resp / count);
+    printf("CPU Utilization: %.2f%% | Throughput: %.2f per 100 ticks | Context switches: %d\n",
+           util, throughput, context_switches);
+    
     return 0;
 }
 
-int run_scheduler(Process procs[], int count, const char *policy, int trace, int csv){
-    return simulate_core(procs, count, policy, trace, csv, 0, NULL, NULL, NULL);
+int run_scheduler(Process procs[], int count, const char *policy, int quantum, int switch_cost, int aging, int trace, int csv){
+    return simulate_core(procs, count, policy, quantum, switch_cost, aging, trace, csv, 0, NULL, NULL, NULL);
 }
 
-int run_compare(const Process orig_procs[], int count) {
-    const char *policies[5]= {"fcfs", "sjf", "srtf", "priority", "rr"};
+int run_compare(const Process orig_procs[], int count, int quantum, int switch_cost, int aging) {
+    const char *policies[5]= {"fcfs", "sjf", "srtf", "prio", "rr"};
     Process copy[MAX_PROCS];
 
     printf("%-10s %15s %15s %15s\n", "Policy", "Avg Turnaround", "Avg Waiting", "Avg Response");
@@ -310,7 +371,7 @@ int run_compare(const Process orig_procs[], int count) {
     for (int p = 0; p < 5; p++) {
         memcpy(copy, orig_procs, sizeof(Process) * count);
         double avg_turn = 0, avg_wait = 0, avg_resp = 0;
-        if (simulate_core(copy, count, policies[p], 0, 0, 1, &avg_turn, &avg_wait, &avg_resp) != 0) {
+        if (simulate_core(copy, count, policies[p], quantum, switch_cost, aging, 0, 0, 1, &avg_turn, &avg_wait, &avg_resp) != 0) {
             return 1;
         }
         printf("%-10s %15.2f %15.2f %15.2f\n", policies[p], avg_turn, avg_wait, avg_resp);
