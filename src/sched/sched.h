@@ -25,6 +25,7 @@ typedef struct {
 
     ProcessState state;
     int ready_enter_time;
+    int ready_seq;
     int first_run_time;
     int finish_time;
     int waiting_time;
