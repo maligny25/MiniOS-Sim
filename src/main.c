@@ -1,4 +1,5 @@
 #include "sched/sched.h"
+#include "variant.h"
 #include <stdio.h>
 #include <string.h>
 #include <stdlib.h>
@@ -97,6 +98,10 @@ int main(int argc, char *argv[]) {
             return run_compare(procs, count, quantum, switch_cost, aging);
         }
         return run_scheduler(procs, count, policy, quantum, switch_cost, aging, trace, csv);
+    }
+
+    if(strcmp(argv[1], "variant") == 0) {
+        return run_variant(argc, argv);
     }
 
     fprintf(stderr, "Error: Invalid command or arguments.\n");

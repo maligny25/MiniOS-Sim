@@ -1,11 +1,13 @@
 CC = gcc
 CFLAGS = -std=c11 -Wall -Wextra -O2 -pthread -Isrc
+TSAN_CFLAGS = -std=c11 -Wall -Wextra -O1 -g -fsanitize=thread -pthread -Isrc
 LDFLAGS = -pthread -lm
 
-SRCS = src/main.c src/sched/sched.c
+SRCS = src/main.c src/variant.c src/sched/sched.c
 OBJS = $(SRCS:.c=.o)
 TARGET = minios
 
+.PHONY: all clean tsan
 
 all: $(TARGET)
 
@@ -14,6 +16,9 @@ $(TARGET): $(OBJS)
 
 %.o: %.c
 	$(CC) $(CFLAGS) -c $< -o $@
+
+tsan:
+	$(CC) $(TSAN_CFLAGS) -o $(TARGET) $(SRCS) $(LDFLAGS)
 
 clean:
 	rm -f $(OBJS) $(TARGET)
