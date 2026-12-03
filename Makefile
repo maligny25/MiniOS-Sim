@@ -7,7 +7,7 @@ SRCS = src/main.c src/variant.c src/sched/sched.c
 OBJS = $(SRCS:.c=.o)
 TARGET = minios
 
-.PHONY: all clean tsan
+.PHONY: all clean tsan test
 
 all: $(TARGET)
 
@@ -22,3 +22,6 @@ tsan:
 
 clean:
 	rm -f $(OBJS) $(TARGET)
+
+test: $(TARGET)
+	./tests/verify.sh
