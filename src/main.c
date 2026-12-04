@@ -1,4 +1,5 @@
 #include "sched/sched.h"
+#include "sync/sync.h"
 #include "variant.h"
 #include <stdio.h>
 #include <string.h>
@@ -102,6 +103,10 @@ int main(int argc, char *argv[]) {
 
     if(strcmp(argv[1], "variant") == 0) {
         return run_variant(argc, argv);
+    }
+
+    if (strcmp(argv[1], "sync") == 0) {
+    return run_sync(argc, argv);
     }
 
     fprintf(stderr, "Error: Invalid command or arguments.\n");

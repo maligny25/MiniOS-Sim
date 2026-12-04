@@ -52,5 +52,20 @@ check_output "boundary case: arrival at quantum expiry (tests/sched-boundary.txt
 
 check_output "valid variant check case" "v = 27 -> hrrn, rw, buddy, lfu" ./minios variant 220201047
 
+# 3. Module B1 (sync race) checks
+check_exit "invalid sync subcommand" 1 ./minios sync unknown
+check_exit "invalid thread count in sync race (-t 0)" 1 ./minios sync race -t 0 -n 100
+check_exit "invalid thread count in sync race (-t 65)" 1 ./minios sync race -t 65 -n 100
+
+RACE_OUT=$(./minios sync race -t 4 -n 50000 2>&1)
+RACE_RC=$?
+if [ "$RACE_RC" -eq 0 ] && echo "$RACE_OUT" | grep -q "Expected: 200000 | Actual: 200000"; then
+    echo "PASS: sync race mutex mode (4 threads x 50000 = 200000)"
+    PASS=$((PASS + 1))
+else
+    echo "FAIL: sync race mutex mode (exit=$RACE_RC, out='$RACE_OUT')"
+    FAIL=$((FAIL + 1))
+fi
+
 echo "Summary: $PASS passed,$FAIL failed"
 [ "$FAIL" -eq 0 ]
