@@ -163,3 +163,29 @@ Lines starting with `#` and blank lines are ignored. Each process entry follows:
 
 - Burst sequences must contain an odd number of positive integers (starting and ending with a CPU burst).
 - Lower numeric priority values represent higher scheduling priority (`0` is highest).
+
+## Synchronization Module (`sync`)
+
+All synchronization primitives are implemented in C11 using POSIX threads (`pthread_mutex_t` and `pthread_cond_t`) without `<semaphore.h>`, and verified for zero data races under ThreadSanitizer (`make tsan`).
+
+### B1 — Data Race Demonstration (`sync race`)
+
+Demonstrates critical-section protection versus unsynchronized concurrent updates across `T` threads incrementing a shared counter `N` times:
+
+```bash
+./minios sync race -t 4 -n 500000
+./minios sync race -t 4 -n 500000 --unsafe
+```
+
+* **Protected mode (default):** Acquires a `pthread_mutex_t` around each increment, deterministically producing `Actual == T * N`.
+* **Unsafe mode (`--unsafe`):** Performs unsynchronized `counter++` read-modify-write operations without locking. Due to thread interleaving and lost updates, `Actual` is non-deterministic and typically strictly less than `T * N` on multi-core runs (while completing faster due to the absence of lock contention). Because `--unsafe` is intentionally non-deterministic, `tests/verify.sh` asserts exact totals only in protected mode.
+
+### B2 — Producer-Consumer & Custom Counting Semaphore (`sync pc`)
+
+Implements a custom counting semaphore (`csem_t` in `src/sync/csem.c`) built from `pthread_mutex_t` and `pthread_cond_t` to coordinate `P` producers and `C` consumers over a circular bounded buffer of capacity `B` for `N` items:
+
+```bash
+./minios sync pc -p 3 -c 4 -b 5 -n 10000
+```
+
+* Verifies lossless, duplicate-free transfer by checking `Produced == N`, `Consumed == N`, and `ConsumedSum == N * (N + 1) / 2`.
