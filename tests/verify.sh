@@ -67,5 +67,19 @@ else
     FAIL=$((FAIL + 1))
 fi
 
+# 4. Module B2 (sync pc & csem_t) checks
+check_exit "invalid producer count in sync pc (-p 0)" 1 ./minios sync pc -p 0 -c 2 -b 4 -n 100
+check_exit "invalid buffer size in sync pc (-b 0)" 1 ./minios sync pc -p 2 -c 2 -b 0 -n 100
+
+PC_OUT=$(./minios sync pc -p 3 -c 4 -b 5 -n 1000 2>&1)
+PC_RC=$?
+if [ "$PC_RC" -eq 0 ] && echo "$PC_OUT" | grep -q "Produced: 1000 (sum=500500) | Consumed: 1000 (sum=500500) | ExpectedSum: 500500"; then
+    echo "PASS: sync pc bounded buffer (3P/4C, B=5, N=1000)"
+    PASS=$((PASS + 1))
+else
+    echo "FAIL: sync pc bounded buffer (exit=$PC_RC, out='$PC_OUT')"
+    FAIL=$((FAIL + 1))
+fi
+
 echo "Summary: $PASS passed,$FAIL failed"
 [ "$FAIL" -eq 0 ]

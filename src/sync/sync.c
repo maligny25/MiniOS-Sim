@@ -1,4 +1,5 @@
 #define _POSIX_C_SOURCE 200809L
+#include "csem.h"
 #include "sync.h"
 #include <pthread.h>
 #include <stdint.h>
@@ -8,6 +9,25 @@
 #include <time.h>
 
 #define MAX_THREADS 64
+
+typedef struct {
+    int *buffer;
+    int capacity;
+    int head;
+    int tail;
+
+    long long total_items;
+    long long next_produce_id;
+    long long produced_count;
+    long long consumed_count;
+    long long produced_sum;
+    long long consumed_sum;
+
+    pthread_mutex_t buf_mtx;
+    pthread_mutex_t state_mtx;
+    csem_t empty_slots;
+    csem_t filled_slots;
+} PcCtx;
 
 typedef struct {
     long long iterations;
@@ -101,6 +121,151 @@ static int run_sync_race(int argc, char *argv[]) {
     return 0;
 }
 
+static void *pc_producer(void *arg) {
+    PcCtx *ctx = (PcCtx *)arg;
+    while (1) {
+        pthread_mutex_lock(&ctx->state_mtx);
+        if (ctx->next_produce_id > ctx->total_items) {
+            pthread_mutex_unlock(&ctx->state_mtx);
+            break;
+        }
+        long long item = ctx->next_produce_id++;
+        pthread_mutex_unlock(&ctx->state_mtx);
+
+        csem_wait(&ctx->empty_slots);
+
+        pthread_mutex_lock(&ctx->buf_mtx);
+        ctx->buffer[ctx->tail] = (int)item;
+        ctx->tail = (ctx->tail + 1) % ctx->capacity;
+        ctx->produced_count++;
+        ctx->produced_sum += item;
+        pthread_mutex_unlock(&ctx->buf_mtx);
+
+        csem_post(&ctx->filled_slots);
+    }
+    return NULL;
+}
+
+static void *pc_consumer(void *arg) {
+    PcCtx *ctx = (PcCtx *)arg;
+    while (1) {
+        csem_wait(&ctx->filled_slots);
+
+        pthread_mutex_lock(&ctx->buf_mtx);
+        if (ctx->consumed_count >= ctx->total_items) {
+            pthread_mutex_unlock(&ctx->buf_mtx);
+            csem_post(&ctx->filled_slots);
+            break;
+        }
+        int item = ctx->buffer[ctx->head];
+        ctx->head = (ctx->head + 1) % ctx->capacity;
+        ctx->consumed_count++;
+        ctx->consumed_sum += item;
+        pthread_mutex_unlock(&ctx->buf_mtx);
+
+        csem_post(&ctx->empty_slots);
+    }
+    return NULL;
+}
+
+static int run_sync_pc(int argc, char *argv[]) {
+    long long num_prod = 2;
+    long long num_cons = 2;
+    long long buf_cap = 8;
+    long long total_items = 1000;
+
+    for (int i = 3; i < argc; i++) {
+        if (strcmp(argv[i], "-p") == 0) {
+            if (i + 1 >= argc || !parse_ll(argv[i + 1], &num_prod) || num_prod > MAX_THREADS) {
+                fprintf(stderr, "Error: Invalid producer count (-p must be 1..64).\n");
+                return 1;
+            }
+            i++;
+        } else if (strcmp(argv[i], "-c") == 0) {
+            if (i + 1 >= argc || !parse_ll(argv[i + 1], &num_cons) || num_cons > MAX_THREADS) {
+                fprintf(stderr, "Error: Invalid consumer count (-c must be 1..64).\n");
+                return 1;
+            }
+            i++;
+        } else if (strcmp(argv[i], "-b") == 0) {
+            if (i + 1 >= argc || !parse_ll(argv[i + 1], &buf_cap) || buf_cap > 65536) {
+                fprintf(stderr, "Error: Invalid buffer size (-b must be 1..65536).\n");
+                return 1;
+            }
+            i++;
+        } else if (strcmp(argv[i], "-n") == 0) {
+            if (i + 1 >= argc || !parse_ll(argv[i + 1], &total_items)) {
+                fprintf(stderr, "Error: Invalid item count (-n).\n");
+                return 1;
+            }
+            i++;
+        } else {
+            fprintf(stderr, "Error: Unknown flag '%s' for sync pc.\n", argv[i]);
+            return 1;
+        }
+    }
+
+    PcCtx ctx;
+    memset(&ctx, 0, sizeof(ctx));
+    ctx.capacity = (int)buf_cap;
+    ctx.total_items = total_items;
+    ctx.next_produce_id = 1;
+    ctx.buffer = malloc(sizeof(int) * (size_t)ctx.capacity);
+    if (!ctx.buffer) {
+        fprintf(stderr, "Error: Out of memory.\n");
+        return 1;
+    }
+
+    pthread_mutex_init(&ctx.buf_mtx, NULL);
+    pthread_mutex_init(&ctx.state_mtx, NULL);
+    csem_init(&ctx.empty_slots, ctx.capacity);
+    csem_init(&ctx.filled_slots, 0);
+
+    pthread_t prods[MAX_THREADS];
+    pthread_t cons[MAX_THREADS];
+
+    struct timespec start, end;
+    clock_gettime(CLOCK_MONOTONIC, &start);
+
+    for (long long p = 0; p < num_prod; p++) {
+        pthread_create(&prods[p], NULL, pc_producer, &ctx);
+    }
+    for (long long c = 0; c < num_cons; c++) {
+        pthread_create(&cons[c], NULL, pc_consumer, &ctx);
+    }
+
+    for (long long p = 0; p < num_prod; p++) {
+        pthread_join(prods[p], NULL);
+    }
+    for (long long c = 0; c < num_cons; c++) {
+        csem_post(&ctx.filled_slots);
+    }
+    for (long long c = 0; c < num_cons; c++) {
+        pthread_join(cons[c], NULL);
+    }
+
+    clock_gettime(CLOCK_MONOTONIC, &end);
+
+    double elapsed = (double)(end.tv_sec - start.tv_sec) +
+                     (double)(end.tv_nsec - start.tv_nsec) / 1e9;
+    long long expected_sum = total_items * (total_items + 1) / 2;
+
+    printf("Producers: %lld | Consumers: %lld | Buffer: %lld | Items: %lld\n",
+           num_prod, num_cons, buf_cap, total_items);
+    printf("Produced: %lld (sum=%lld) | Consumed: %lld (sum=%lld) | ExpectedSum: %lld | Elapsed: %.6f s\n",
+           ctx.produced_count, ctx.produced_sum, ctx.consumed_count, ctx.consumed_sum, expected_sum, elapsed);
+
+    csem_destroy(&ctx.empty_slots);
+    csem_destroy(&ctx.filled_slots);
+    pthread_mutex_destroy(&ctx.buf_mtx);
+    pthread_mutex_destroy(&ctx.state_mtx);
+    free(ctx.buffer);
+
+    return (ctx.produced_count == total_items &&
+            ctx.consumed_count == total_items &&
+            ctx.consumed_sum == expected_sum) ? 0 : 1;
+}
+
 int run_sync(int argc, char *argv[]) {
     if (argc < 3) {
         fprintf(stderr, "Error: Usage: ./minios sync <race|pc|philo|rw> [options]\n");
@@ -109,6 +274,10 @@ int run_sync(int argc, char *argv[]) {
 
     if (strcmp(argv[2], "race") == 0) {
         return run_sync_race(argc, argv);
+    }
+
+    if (strcmp(argv[2], "pc") == 0) {
+        return run_sync_pc(argc, argv);
     }
 
     fprintf(stderr, "Error: Unknown sync subcommand '%s'.\n", argv[2]);

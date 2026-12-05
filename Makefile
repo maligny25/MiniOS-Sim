@@ -3,7 +3,7 @@ CFLAGS = -std=c11 -Wall -Wextra -O2 -pthread -Isrc
 TSAN_CFLAGS = -std=c11 -Wall -Wextra -O1 -g -fsanitize=thread -pthread -Isrc
 LDFLAGS = -pthread -lm
 
-SRCS = src/main.c src/variant.c src/sched/sched.c src/sync/sync.c
+SRCS = src/main.c src/variant.c src/sched/sched.c src/sync/sync.c src/sync/csem.c
 OBJS = $(SRCS:.c=.o)
 TARGET = minios
 
