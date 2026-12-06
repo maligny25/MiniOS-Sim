@@ -81,5 +81,29 @@ else
     FAIL=$((FAIL + 1))
 fi
 
+# 5. Module B3 (sync philo) checks
+check_exit "invalid philosopher count in sync philo (-n 1)" 1 ./minios sync philo -n 1 -m 10
+check_exit "invalid meal count in sync philo (-m 0)" 1 ./minios sync philo -n 5 -m 0
+
+PHILO_OUT=$(./minios sync philo -n 5 -m 200 2>&1)
+PHILO_RC=$?
+if [ "$PHILO_RC" -eq 0 ] && echo "$PHILO_OUT" | grep -q "ExpectedMeals: 1000 | ActualMeals: 1000"; then
+    echo "PASS: sync philo ordered mode (5 philosophers x 200 meals = 1000)"
+    PASS=$((PASS + 1))
+else
+    echo "FAIL: sync philo ordered mode (exit=$PHILO_RC, out='$PHILO_OUT')"
+    FAIL=$((FAIL + 1))
+fi
+
+PHILO_DL_OUT=$(./minios sync philo -n 5 -m 100 --deadlock 2>&1)
+PHILO_DL_RC=$?
+if [ "$PHILO_DL_RC" -eq 0 ] && echo "$PHILO_DL_OUT" | grep -q "Deadlock detected (5/5 philosophers"; then
+    echo "PASS: sync philo --deadlock mode (5/5 circular wait detected)"
+    PASS=$((PASS + 1))
+else
+    echo "FAIL: sync philo --deadlock mode (exit=$PHILO_DL_RC, out='$PHILO_DL_OUT')"
+    FAIL=$((FAIL + 1))
+fi
+
 echo "Summary: $PASS passed,$FAIL failed"
 [ "$FAIL" -eq 0 ]

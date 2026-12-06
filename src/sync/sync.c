@@ -7,6 +7,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
+#include <unistd.h>
 
 #define MAX_THREADS 64
 
@@ -35,6 +36,25 @@ typedef struct {
     long long counter;
     pthread_mutex_t mtx;
 } RaceCtx;
+
+typedef struct {
+    int num_philos;
+    long long meals_per_philo;
+    int deadlock_mode;
+
+    pthread_mutex_t *forks;
+    pthread_mutex_t state_mtx;
+    pthread_cond_t all_ready_cond;
+
+    int ready_count;
+    long long total_meals_eaten;
+    int *meals_by_philo;
+} PhiloCtx;
+
+typedef struct {
+    int id;
+    PhiloCtx *ctx;
+} PhiloArg;
 
 static int parse_ll(const char *str, long long *out) {
     char *endptr = NULL;
@@ -266,6 +286,157 @@ static int run_sync_pc(int argc, char *argv[]) {
             ctx.consumed_sum == expected_sum) ? 0 : 1;
 }
 
+static void *philo_worker(void *arg) {
+    PhiloArg *parg = (PhiloArg *)arg;
+    int id = parg->id;
+    PhiloCtx *ctx = parg->ctx;
+
+    int left = id;
+    int right = (id + 1) % ctx->num_philos;
+
+    if (ctx->deadlock_mode) {
+        pthread_mutex_lock(&ctx->forks[left]);
+
+        pthread_mutex_lock(&ctx->state_mtx);
+        ctx->ready_count++;
+        if (ctx->ready_count == ctx->num_philos) {
+            pthread_cond_broadcast(&ctx->all_ready_cond);
+        } else {
+            while (ctx->ready_count < ctx->num_philos) {
+                pthread_cond_wait(&ctx->all_ready_cond, &ctx->state_mtx);
+            }
+        }
+        pthread_mutex_unlock(&ctx->state_mtx);
+
+        pthread_mutex_lock(&ctx->forks[right]);
+
+        pthread_mutex_unlock(&ctx->forks[right]);
+        pthread_mutex_unlock(&ctx->forks[left]);
+        
+        return NULL;
+    }
+
+    int first = (left < right) ? left : right;
+    int second = (left < right) ? right : left;
+
+    for (long long m = 0; m < ctx->meals_per_philo; m++) {
+        pthread_mutex_lock(&ctx->forks[first]);
+        pthread_mutex_lock(&ctx->forks[second]);
+
+        ctx->meals_by_philo[id]++;
+        pthread_mutex_lock(&ctx->state_mtx);
+        ctx->total_meals_eaten++;
+        pthread_mutex_unlock(&ctx->state_mtx);
+
+        pthread_mutex_unlock(&ctx->forks[second]);
+        pthread_mutex_unlock(&ctx->forks[first]);
+    }
+
+    return NULL;
+}
+
+static int run_sync_philo(int argc, char *argv[]) {
+    long long num_philos = 5;
+    long long meals = 100;
+    int deadlock_mode = 0;
+
+    for (int i =3; i < argc; i++) {
+        if (strcmp(argv[i], "-n") == 0) {
+            if (i + 1 >= argc || !parse_ll(argv[i + 1], &num_philos) || num_philos < 2 || num_philos > MAX_THREADS) {
+                fprintf(stderr, "Error: Invalid philosopher count (-n must be 2..64).\n");
+                return 1;
+            }
+            i++;
+        } else if (strcmp(argv[i], "-m") == 0) {
+            if (i + 1 >= argc || !parse_ll(argv[i + 1], &meals)) {
+                fprintf(stderr, "Error: Invalid meal count (-m).\n");
+                return 1;
+            }
+            i++;
+        } else if (strcmp(argv[i], "--deadlock") == 0) {
+            deadlock_mode = 1;
+        } else {
+            fprintf(stderr, "Error: Unknown flag '%s' for sync philo.\n", argv[i]);
+            return 1;
+        }
+    }
+
+    PhiloCtx ctx;
+    memset(&ctx, 0, sizeof(ctx));
+    ctx.num_philos = (int)num_philos;
+    ctx.meals_per_philo = meals;
+    ctx.deadlock_mode = deadlock_mode;
+
+    ctx.forks = malloc(sizeof(pthread_mutex_t) * (size_t)ctx.num_philos);
+    ctx.meals_by_philo = calloc((size_t)ctx.num_philos, sizeof(int));
+    if (!ctx.forks || !ctx.meals_by_philo) {
+        fprintf(stderr, "Error: Out of memory.\n");
+        free(ctx.forks);
+        free(ctx.meals_by_philo);
+        return 1;
+    }
+
+    pthread_mutex_init(&ctx.state_mtx, NULL);
+    pthread_cond_init(&ctx.all_ready_cond, NULL);
+    for (int i = 0; i < ctx.num_philos; i++) {
+        pthread_mutex_init(&ctx.forks[i], NULL);
+    }
+
+    pthread_t threads[MAX_THREADS];
+    PhiloArg args[MAX_THREADS];
+
+    struct timespec start, end;
+    clock_gettime(CLOCK_MONOTONIC, &start);
+
+    for (int i = 0; i < ctx.num_philos; i++) {
+        args[i].id = i;
+        args[i].ctx = &ctx;
+        pthread_create(&threads[i], NULL, philo_worker, &args[i]);
+    }
+
+    if (deadlock_mode) {
+        struct timespec req = {0, 150000000L};
+        nanosleep(&req, NULL);
+
+        pthread_mutex_lock(&ctx.state_mtx);
+        int held = ctx.ready_count;
+        long long eaten = ctx.total_meals_eaten;
+        pthread_mutex_unlock(&ctx.state_mtx);
+
+        printf("Mode: deadlock | Philosophers: %d | TargetMeals: %lld\n",
+               ctx.num_philos, ctx.meals_per_philo);
+        printf("Status: Deadlock detected (%d/%d philosophers holding left fork, total meals=%lld)\n",
+               held, ctx.num_philos, eaten);
+        fflush(stdout);
+        _exit(0);
+    }
+
+    for (int i = 0; i < ctx.num_philos; i++) {
+        pthread_join(threads[i], NULL);
+    }
+
+    clock_gettime(CLOCK_MONOTONIC, &end);
+
+    double elapsed = (double)(end.tv_sec - start.tv_sec) +
+                     (double)(end.tv_nsec - start.tv_nsec) / 1e9;
+    long long expected_meals = num_philos * meals;
+
+    printf("Mode: ordered | Philosophers: %d | MealsPerPhilo: %lld\n",
+           ctx.num_philos, ctx.meals_per_philo);
+    printf("ExpectedMeals: %lld | ActualMeals: %lld | Elapsed: %.6f s\n",
+           expected_meals, ctx.total_meals_eaten, elapsed);
+
+    for (int i = 0; i < ctx.num_philos; i++) {
+        pthread_mutex_destroy(&ctx.forks[i]);
+    }
+    pthread_cond_destroy(&ctx.all_ready_cond);
+    pthread_mutex_destroy(&ctx.state_mtx);
+    free(ctx.forks);
+    free(ctx.meals_by_philo);
+
+    return (ctx.total_meals_eaten == expected_meals) ? 0 : 1;
+}
+
 int run_sync(int argc, char *argv[]) {
     if (argc < 3) {
         fprintf(stderr, "Error: Usage: ./minios sync <race|pc|philo|rw> [options]\n");
@@ -278,6 +449,10 @@ int run_sync(int argc, char *argv[]) {
 
     if (strcmp(argv[2], "pc") == 0) {
         return run_sync_pc(argc, argv);
+    }
+
+    if (strcmp(argv[2], "philo") == 0) {
+        return run_sync_philo(argc, argv);
     }
 
     fprintf(stderr, "Error: Unknown sync subcommand '%s'.\n", argv[2]);

@@ -106,7 +106,7 @@ int main(int argc, char *argv[]) {
     }
 
     if (strcmp(argv[1], "sync") == 0) {
-    return run_sync(argc, argv);
+        return run_sync(argc, argv);
     }
 
     fprintf(stderr, "Error: Invalid command or arguments.\n");
