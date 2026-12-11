@@ -440,10 +440,19 @@ static int run_sync_philo(int argc, char *argv[]) {
                      (double)(end.tv_nsec - start.tv_nsec) / 1e9;
     long long expected_meals = num_philos * meals;
 
+    int all_philos_complete = 1;
+        for (int i = 0; i < ctx.num_philos; i++) {
+            if (ctx.meals_by_philo[i] != ctx.meals_per_philo) {
+                all_philos_complete = 0;
+                break;
+            }
+        }
+
     printf("Mode: ordered | Philosophers: %d | MealsPerPhilo: %lld\n",
            ctx.num_philos, ctx.meals_per_philo);
-    printf("ExpectedMeals: %lld | ActualMeals: %lld | Elapsed: %.6f s\n",
-           expected_meals, ctx.total_meals_eaten, elapsed);
+    printf("ExpectedMeals: %lld | ActualMeals: %lld | AllPhilosComplete: %s | Elapsed: %.6f s\n",
+           expected_meals, ctx.total_meals_eaten,
+           all_philos_complete ? "yes" : "no", elapsed);
 
     for (int i = 0; i < ctx.num_philos; i++) {
         pthread_mutex_destroy(&ctx.forks[i]);
@@ -453,7 +462,7 @@ static int run_sync_philo(int argc, char *argv[]) {
     free(ctx.forks);
     free(ctx.meals_by_philo);
 
-    return (ctx.total_meals_eaten == expected_meals) ? 0 : 1;
+    return (ctx.total_meals_eaten == expected_meals && all_philos_complete) ? 0 : 1;
 }
 
 static void *rw_reader_worker(void *arg) {

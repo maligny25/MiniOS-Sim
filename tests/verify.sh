@@ -85,13 +85,13 @@ fi
 check_exit "invalid philosopher count in sync philo (-n 1)" 1 ./minios sync philo -n 1 -m 10
 check_exit "invalid meal count in sync philo (-m 0)" 1 ./minios sync philo -n 5 -m 0
 
-PHILO_OUT=$(./minios sync philo -n 5 -m 200 2>&1)
-PHILO_RC=$?
-if [ "$PHILO_RC" -eq 0 ] && echo "$PHILO_OUT" | grep -q "ExpectedMeals: 1000 | ActualMeals: 1000"; then
-    echo "PASS: sync philo ordered mode (5 philosophers x 200 meals = 1000)"
+PHILO_MIN_OUT=$(./minios sync philo -n 2 -m 200 2>&1)
+PHILO_MIN_RC=$?
+if [ "$PHILO_MIN_RC" -eq 0 ] && echo "$PHILO_MIN_OUT" | grep -q "ExpectedMeals: 400 | ActualMeals: 400 | AllPhilosComplete: yes"; then
+    echo "PASS: sync philo ordered mode minimum philosophers (-n 2 x 200 meals = 400)"
     PASS=$((PASS + 1))
 else
-    echo "FAIL: sync philo ordered mode (exit=$PHILO_RC, out='$PHILO_OUT')"
+    echo "FAIL: sync philo ordered mode minimum philosophers (exit=$PHILO_MIN_RC, out='$PHILO_MIN_OUT')"
     FAIL=$((FAIL + 1))
 fi
 
