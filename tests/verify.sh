@@ -105,5 +105,29 @@ else
     FAIL=$((FAIL + 1))
 fi
 
+# 6. Module B4 (sync rw) checks
+check_exit "invalid reader count in sync rw (-r 0)" 1 ./minios sync rw -r 0 -w 2 -n 10
+check_exit "invalid writer count in sync rw (-w 0)" 1 ./minios sync rw -r 2 -w 0 -n 10
+
+RW_RP_OUT=$(./minios sync rw -r 4 -w 2 -n 500 2>&1)
+RW_RP_RC=$?
+if [ "$RW_RP_RC" -eq 0 ] && echo "$RW_RP_OUT" | grep -q "Reads: 2000/2000 | Writes: 1000/1000 | FinalValue: 1000"; then
+    echo "PASS: sync rw reader-pref mode (Reads=2000, Writes=1000, FinalValue=1000)"
+    PASS=$((PASS + 1))
+else
+    echo "FAIL: sync rw reader-pref mode (exit=$RW_RP_RC, out='$RW_RP_OUT')"
+    FAIL=$((FAIL + 1))
+fi
+
+RW_WP_OUT=$(./minios sync rw -r 4 -w 2 -n 500 --writer-pref 2>&1)
+RW_WP_RC=$?
+if [ "$RW_WP_RC" -eq 0 ] && echo "$RW_WP_OUT" | grep -q "Reads: 2000/2000 | Writes: 1000/1000 | FinalValue: 1000"; then
+    echo "PASS: sync rw --writer-pref mode (Reads=2000, Writes=1000, FinalValue=1000)"
+    PASS=$((PASS + 1))
+else
+    echo "FAIL: sync rw --writer-pref mode (exit=$RW_WP_RC, out='$RW_WP_OUT')"
+    FAIL=$((FAIL + 1))
+fi
+
 echo "Summary: $PASS passed,$FAIL failed"
 [ "$FAIL" -eq 0 ]

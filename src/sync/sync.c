@@ -56,6 +56,25 @@ typedef struct {
     PhiloCtx *ctx;
 } PhiloArg;
 
+typedef struct {
+    int num_readers;
+    int num_writers;
+    long long ops_per_thread;
+    int writer_pref;
+
+    long long shared_data;
+    long long total_reads;
+    long long total_writes;
+
+    int active_readers;
+    int waiting_writers;
+
+    pthread_mutex_t r_mtx;
+    pthread_mutex_t w_mtx;
+    csem_t rw_sem;
+    csem_t read_try;
+} RwCtx;
+
 static int parse_ll(const char *str, long long *out) {
     char *endptr = NULL;
     long long val = strtoll(str, &endptr, 10);
@@ -437,6 +456,163 @@ static int run_sync_philo(int argc, char *argv[]) {
     return (ctx.total_meals_eaten == expected_meals) ? 0 : 1;
 }
 
+static void *rw_reader_worker(void *arg) {
+    RwCtx *ctx = (RwCtx *)arg;
+
+    for (long long i = 0; i < ctx->ops_per_thread; i++) {
+        if (ctx->writer_pref) {
+            csem_wait(&ctx->read_try);
+        }
+
+        pthread_mutex_lock(&ctx->r_mtx);
+        ctx->active_readers++;
+        if (ctx->active_readers == 1) {
+            csem_wait(&ctx->rw_sem);
+        }
+        ctx->total_reads++;
+        pthread_mutex_unlock(&ctx->r_mtx);
+
+        if (ctx->writer_pref) {
+            csem_post(&ctx->read_try);
+        }
+
+        volatile long long snapshot = ctx->shared_data;
+        (void)snapshot;
+
+        pthread_mutex_lock(&ctx->r_mtx);
+        ctx->active_readers--;
+        if (ctx->active_readers == 0) {
+            csem_post(&ctx->rw_sem);
+        }
+        pthread_mutex_unlock(&ctx->r_mtx);
+    }
+
+    return NULL;
+}
+
+static void *rw_writer_worker(void *arg) {
+    RwCtx *ctx = (RwCtx *)arg;
+
+    for (long long i = 0; i < ctx->ops_per_thread; i++) {
+        if (ctx->writer_pref) {
+            pthread_mutex_lock(&ctx->w_mtx);
+            ctx->waiting_writers++;
+            if (ctx->waiting_writers == 1) {
+                csem_wait(&ctx->read_try);
+            }
+            pthread_mutex_unlock(&ctx->w_mtx);
+        }
+
+        csem_wait(&ctx->rw_sem);
+
+        ctx->shared_data++;
+        ctx->total_writes++;
+
+        csem_post(&ctx->rw_sem);
+
+        if (ctx->writer_pref) {
+            pthread_mutex_lock(&ctx->w_mtx);
+            ctx->waiting_writers--;
+            if (ctx->waiting_writers == 0) {
+                csem_post(&ctx->read_try);
+            }
+            pthread_mutex_unlock(&ctx->w_mtx);
+        }
+    }
+    
+    return NULL;
+}
+
+static int run_sync_rw(int argc, char *argv[]) {
+    long long num_readers = 4;
+    long long num_writers = 2;
+    long long ops = 1000;
+    int writer_pref = 0;
+
+    for (int i = 3; i < argc; i++) {
+        if (strcmp(argv[i], "-r") == 0) {
+            if (i + 1 >= argc || !parse_ll(argv[i + 1], &num_readers) || num_readers > MAX_THREADS) {
+                fprintf(stderr, "Error: Invalid reader count (-r must be 1..64).\n");
+                return 1;
+            }
+            i++;
+        } else if (strcmp(argv[i], "-w") == 0) {
+            if (i + 1 >= argc || !parse_ll(argv[i + 1], &num_writers) || num_writers > MAX_THREADS) {
+                fprintf(stderr, "Error: Invalid writer count (-w must be 1..64).\n");
+                return 1;
+            }
+            i++;
+        } else if (strcmp(argv[i], "-n") == 0) {
+            if (i + 1 >= argc || !parse_ll(argv[i + 1], &ops)) {
+                fprintf(stderr, "Error: Invalid operation count (-n).\n");
+                return 1;
+            }
+            i++;
+        } else if (strcmp(argv[i], "--writer-pref") == 0) {
+            writer_pref = 1;
+        } else {
+            fprintf(stderr, "Error: Unknown flag '%s' for sync rw.\n", argv[i]);
+            return 1;
+        }
+    }
+
+    RwCtx ctx;
+    memset(&ctx, 0, sizeof(ctx));
+    ctx.num_readers = (int)num_readers;
+    ctx.num_writers = (int)num_writers;
+    ctx.ops_per_thread = ops;
+    ctx.writer_pref = writer_pref;
+
+    pthread_mutex_init(&ctx.r_mtx, NULL);
+    pthread_mutex_init(&ctx.w_mtx, NULL);
+    csem_init(&ctx.rw_sem, 1);
+    csem_init(&ctx.read_try, 1);
+
+    pthread_t r_threads[MAX_THREADS];
+    pthread_t w_threads[MAX_THREADS];
+
+    struct timespec start, end;
+    clock_gettime(CLOCK_MONOTONIC, &start);
+
+    for (int i = 0; i < ctx.num_readers; i++) {
+        pthread_create(&r_threads[i], NULL, rw_reader_worker, &ctx);
+    }
+    for (int i = 0; i < ctx.num_writers; i++) {
+        pthread_create(&w_threads[i], NULL, rw_writer_worker, &ctx);
+    }
+
+    for (int i = 0; i < ctx.num_readers; i++) {
+        pthread_join(r_threads[i], NULL);
+    }
+    for (int i = 0; i < ctx.num_writers; i++) {
+        pthread_join(w_threads[i], NULL);
+    }
+
+    clock_gettime(CLOCK_MONOTONIC, &end);
+
+    double elapsed = (double)(end.tv_sec - start.tv_sec) +
+                     (double)(end.tv_nsec - start.tv_nsec) / 1e9;
+    long long expected_reads = num_readers * ops;
+    long long expected_writes = num_writers * ops;
+
+    printf("Policy: %s | Readers: %d | Writers: %d | OpsPerThread: %lld\n",
+           writer_pref ? "writer-pref" : "reader-pref",
+           ctx.num_readers, ctx.num_writers, ctx.ops_per_thread);
+    printf("Reads: %lld/%lld | Writes: %lld/%lld | FinalValue: %lld | Elapsed: %.6f s\n",
+           ctx.total_reads, expected_reads,
+           ctx.total_writes, expected_writes,
+           ctx.shared_data, elapsed);
+
+    pthread_mutex_destroy(&ctx.r_mtx);
+    pthread_mutex_destroy(&ctx.w_mtx);
+    csem_destroy(&ctx.rw_sem);
+    csem_destroy(&ctx.read_try);
+
+    return (ctx.total_reads == expected_reads &&
+            ctx.total_writes == expected_writes &&
+            ctx.shared_data == expected_writes) ? 0 : 1;
+}
+
 int run_sync(int argc, char *argv[]) {
     if (argc < 3) {
         fprintf(stderr, "Error: Usage: ./minios sync <race|pc|philo|rw> [options]\n");
@@ -453,6 +629,10 @@ int run_sync(int argc, char *argv[]) {
 
     if (strcmp(argv[2], "philo") == 0) {
         return run_sync_philo(argc, argv);
+    }
+
+    if (strcmp(argv[2], "rw") == 0) {
+        return run_sync_rw(argc, argv);
     }
 
     fprintf(stderr, "Error: Unknown sync subcommand '%s'.\n", argv[2]);
