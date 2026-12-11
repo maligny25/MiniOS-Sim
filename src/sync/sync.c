@@ -73,7 +73,19 @@ typedef struct {
     pthread_mutex_t w_mtx;
     csem_t rw_sem;
     csem_t read_try;
+
+    int trace_order;
+    int hold_ms;
+    pthread_mutex_t log_mtx;
+    char order_log[64];
+    int order_len;
 } RwCtx;
+
+typedef struct {
+    RwCtx *ctx;
+    const char *label;
+    int hold_ms;
+} RwTraceArg;
 
 static int parse_ll(const char *str, long long *out) {
     char *endptr = NULL;
@@ -465,6 +477,18 @@ static int run_sync_philo(int argc, char *argv[]) {
     return (ctx.total_meals_eaten == expected_meals && all_philos_complete) ? 0 : 1;
 }
 
+static void rw_record_entry(RwCtx *ctx, const char *label) {
+    if (!ctx->trace_order) return;
+    pthread_mutex_lock(&ctx->log_mtx);
+    int written = snprintf(ctx->order_log + ctx->order_len,
+                           sizeof(ctx->order_log) - (size_t)ctx->order_len,
+                           "%s%s", (ctx->order_len > 0) ? " -> " : "", label);
+    if (written > 0) {
+        ctx->order_len += written;
+    }
+    pthread_mutex_unlock(&ctx->log_mtx);
+}
+
 static void *rw_reader_worker(void *arg) {
     RwCtx *ctx = (RwCtx *)arg;
 
@@ -487,6 +511,11 @@ static void *rw_reader_worker(void *arg) {
 
         volatile long long snapshot = ctx->shared_data;
         (void)snapshot;
+
+        if (ctx->trace_order && ctx->hold_ms > 0) {
+          struct timespec req = {0, (long)ctx->hold_ms * 1000000L};
+          nanosleep(&req, NULL);
+        }
 
         pthread_mutex_lock(&ctx->r_mtx);
         ctx->active_readers--;
@@ -532,11 +561,81 @@ static void *rw_writer_worker(void *arg) {
     return NULL;
 }
 
+static void *rw_trace_reader(void *arg) {
+    RwTraceArg *targ = (RwTraceArg *)arg;
+    RwCtx *ctx = targ->ctx;
+
+    if (ctx->writer_pref) {
+        csem_wait(&ctx->read_try);
+    }
+
+    pthread_mutex_lock(&ctx->r_mtx);
+    ctx->active_readers++;
+    if (ctx->active_readers == 1) {
+        csem_wait(&ctx->rw_sem);
+    }
+    ctx->total_reads++;
+    pthread_mutex_unlock(&ctx->r_mtx);
+
+    if (ctx->writer_pref) {
+        csem_post(&ctx->read_try);
+    }
+
+    rw_record_entry(ctx, targ->label);
+    if (targ->hold_ms > 0) {
+        struct timespec req = {0, (long)targ->hold_ms * 1000000L};
+        nanosleep(&req, NULL);
+    }
+
+    pthread_mutex_lock(&ctx->r_mtx);
+    ctx->active_readers--;
+    if (ctx->active_readers == 0) {
+        csem_post(&ctx->rw_sem);
+    }
+    pthread_mutex_unlock(&ctx->r_mtx);
+
+    return NULL;
+}
+
+static void *rw_trace_writer(void *arg) {
+    RwTraceArg *targ = (RwTraceArg *)arg;
+    RwCtx *ctx = targ->ctx;
+
+    if (ctx->writer_pref) {
+        pthread_mutex_lock(&ctx->w_mtx);
+        ctx->waiting_writers++;
+        if (ctx->waiting_writers == 1) {
+            csem_wait(&ctx->read_try);
+        }
+        pthread_mutex_unlock(&ctx->w_mtx);
+    }
+
+    csem_wait(&ctx->rw_sem);
+
+    rw_record_entry(ctx, targ->label);
+    ctx->shared_data++;
+    ctx->total_writes++;
+
+    csem_post(&ctx->rw_sem);
+
+    if (ctx->writer_pref) {
+        pthread_mutex_lock(&ctx->w_mtx);
+        ctx->waiting_writers--;
+        if (ctx->waiting_writers == 0) {
+            csem_post(&ctx->read_try);
+        }
+        pthread_mutex_unlock(&ctx->w_mtx);
+    }
+
+    return NULL;
+}
+
 static int run_sync_rw(int argc, char *argv[]) {
     long long num_readers = 4;
     long long num_writers = 2;
     long long ops = 1000;
     int writer_pref = 0;
+    int trace_order = 0;
 
     for (int i = 3; i < argc; i++) {
         if (strcmp(argv[i], "-r") == 0) {
@@ -559,6 +658,8 @@ static int run_sync_rw(int argc, char *argv[]) {
             i++;
         } else if (strcmp(argv[i], "--writer-pref") == 0) {
             writer_pref = 1;
+        } else if (strcmp(argv[i], "--trace-order") == 0) {
+            trace_order = 1;
         } else {
             fprintf(stderr, "Error: Unknown flag '%s' for sync rw.\n", argv[i]);
             return 1;
@@ -576,6 +677,37 @@ static int run_sync_rw(int argc, char *argv[]) {
     pthread_mutex_init(&ctx.w_mtx, NULL);
     csem_init(&ctx.rw_sem, 1);
     csem_init(&ctx.read_try, 1);
+
+    if (trace_order) {
+     ctx.trace_order = 1;
+     pthread_mutex_init(&ctx.log_mtx, NULL);
+
+     pthread_t t_r1, t_w1, t_r2;
+     RwTraceArg a_r1 = {&ctx, "R1", 80};
+     RwTraceArg a_w1 = {&ctx, "W1", 0};
+     RwTraceArg a_r2 = {&ctx, "R2", 0};
+     struct timespec step = {0, 20000000L}; /* 20 ms arayla kontrollü giriş */
+
+     pthread_create(&t_r1, NULL, rw_trace_reader, &a_r1);
+     nanosleep(&step, NULL);
+     pthread_create(&t_w1, NULL, rw_trace_writer, &a_w1);
+     nanosleep(&step, NULL);
+     pthread_create(&t_r2, NULL, rw_trace_reader, &a_r2);
+
+     pthread_join(t_r1, NULL);
+     pthread_join(t_w1, NULL);
+     pthread_join(t_r2, NULL);
+
+     printf("Policy: %s | ControlledSequence: R1 -> W1 -> R2 | EntryOrder: %s\n",
+            writer_pref ? "writer-pref" : "reader-pref", ctx.order_log);
+
+     pthread_mutex_destroy(&ctx.log_mtx);
+     pthread_mutex_destroy(&ctx.r_mtx);
+     pthread_mutex_destroy(&ctx.w_mtx);
+     csem_destroy(&ctx.rw_sem);
+     csem_destroy(&ctx.read_try);
+     return 0;
+    }
 
     pthread_t r_threads[MAX_THREADS];
     pthread_t w_threads[MAX_THREADS];

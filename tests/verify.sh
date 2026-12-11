@@ -128,6 +128,23 @@ else
     echo "FAIL: sync rw --writer-pref mode (exit=$RW_WP_RC, out='$RW_WP_OUT')"
     FAIL=$((FAIL + 1))
 fi
+RW_ORD_RP=$(./minios sync rw --trace-order 2>&1)
+if echo "$RW_ORD_RP" | grep -q "Policy: reader-pref | ControlledSequence: R1 -> W1 -> R2 | EntryOrder: R1 -> R2 -> W1"; then
+    echo "PASS: sync rw --trace-order reader-pref allows R2 ahead of queued W1 (R1 -> R2 -> W1)"
+    PASS=$((PASS + 1))
+else
+    echo "FAIL: sync rw --trace-order reader-pref (out='$RW_ORD_RP')"
+    FAIL=$((FAIL + 1))
+fi
+
+RW_ORD_WP=$(./minios sync rw --writer-pref --trace-order 2>&1)
+if echo "$RW_ORD_WP" | grep -q "Policy: writer-pref | ControlledSequence: R1 -> W1 -> R2 | EntryOrder: R1 -> W1 -> R2"; then
+    echo "PASS: sync rw --trace-order writer-pref blocks R2 behind queued W1 (R1 -> W1 -> R2)"
+    PASS=$((PASS + 1))
+else
+    echo "FAIL: sync rw --trace-order writer-pref (out='$RW_ORD_WP')"
+    FAIL=$((FAIL + 1))
+fi
 
 echo "Summary: $PASS passed,$FAIL failed"
 [ "$FAIL" -eq 0 ]
