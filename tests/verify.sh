@@ -146,5 +146,51 @@ else
     FAIL=$((FAIL + 1))
 fi
 
+# 7. Module C1 (deadlock bank) & Module C2 (deadlock detect) checks
+check_exit "missing file argument in deadlock bank" 1 ./minios deadlock bank
+check_exit "nonexistent file in deadlock detect" 1 ./minios deadlock detect tests/no-such-file.txt
+
+BANK_CHECK=$(./minios deadlock bank tests/deadlock-bank-check.txt 2>&1)
+if echo "$BANK_CHECK" | grep -q "Safe sequence: T1 T3 T0 T2 T4" && \
+   echo "$BANK_CHECK" | grep -q "REQ T1 1 0 2 -> GRANTED" && \
+   echo "$BANK_CHECK" | grep -q "REQ T4 3 3 0 -> WAIT: resources not available" && \
+   echo "$BANK_CHECK" | grep -q "REQ T0 0 2 0 -> DENIED: unsafe state" && \
+   echo "$BANK_CHECK" | grep -q "REQ T1 9 0 0 -> DENIED: exceeds need"; then
+    echo "PASS: deadlock bank check case and all 4 request outcomes"
+    PASS=$((PASS + 1))
+else
+    echo "FAIL: deadlock bank check case (out='$BANK_CHECK')"
+    FAIL=$((FAIL + 1))
+fi
+
+BANK_UNSAFE=$(./minios deadlock bank tests/deadlock-bank-unsafe.txt 2>&1)
+if echo "$BANK_UNSAFE" | grep -q "^UNSAFE$"; then
+    echo "PASS: deadlock bank initial UNSAFE detection"
+    PASS=$((PASS + 1))
+else
+    echo "FAIL: deadlock bank initial UNSAFE detection (out='$BANK_UNSAFE')"
+    FAIL=$((FAIL + 1))
+fi
+
+DETECT_VICTIM=$(./minios deadlock detect tests/deadlock-detect-victim.txt 2>&1)
+if echo "$DETECT_VICTIM" | grep -q "Step 1 - Deadlocked: T1 T2" && \
+   echo "$DETECT_VICTIM" | grep -q "Step 1 - Victim: T2 (held 1 units) -> released: 0 1" && \
+   echo "$DETECT_VICTIM" | grep -q "^NO DEADLOCK$"; then
+    echo "PASS: deadlock detect cycle and tie-breaker victim recovery"
+    PASS=$((PASS + 1))
+else
+    echo "FAIL: deadlock detect cycle and victim recovery (out='$DETECT_VICTIM')"
+    FAIL=$((FAIL + 1))
+fi
+
+DETECT_CLEAN=$(./minios deadlock detect tests/deadlock-detect-clean.txt 2>&1)
+if [ "$DETECT_CLEAN" = "NO DEADLOCK" ]; then
+    echo "PASS: deadlock detect clean state (NO DEADLOCK)"
+    PASS=$((PASS + 1))
+else
+    echo "FAIL: deadlock detect clean state (out='$DETECT_CLEAN')"
+    FAIL=$((FAIL + 1))
+fi
+
 echo "Summary: $PASS passed,$FAIL failed"
 [ "$FAIL" -eq 0 ]

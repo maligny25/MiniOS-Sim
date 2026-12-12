@@ -1,0 +1,25 @@
+# Section 6 worked check case + all 4 request outcomes
+P 5
+R 3
+
+TOTAL
+10 5 7
+
+ALLOCATION
+0 1 0
+2 0 0
+3 0 2
+2 1 1
+0 0 2
+
+MAX
+7 5 3
+3 2 2
+9 0 2
+2 2 2
+4 3 3
+
+REQ T1 1 0 2
+REQ T4 3 3 0
+REQ T0 0 2 0
+REQ T1 9 0 0

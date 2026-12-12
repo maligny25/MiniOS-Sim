@@ -1,0 +1,16 @@
+# T1 and T2 are deadlocked, each holding 1 unit; tie-breaker must pick higher PID (T2)
+P 3
+R 2
+
+AVAILABLE
+0 0
+
+ALLOCATION
+0 0
+1 0
+0 1
+
+REQUEST
+0 0
+0 1
+1 0
