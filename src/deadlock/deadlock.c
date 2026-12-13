@@ -380,6 +380,19 @@ static int run_deadlock_bank(const char *input_path) {
         }
     }
 
+    if (st.num_reqs > 0) {
+        int post_seq[MAX_PROCS];
+        if (banker_is_safe(&st, post_seq)) {
+            printf("Safe sequence after requests:");
+            for (int i = 0; i < st.num_procs; i++) {
+                printf(" T%d", post_seq[i]);
+            }
+            printf("\n");
+        } else {
+            printf("UNSAFE after requests\n");
+        }
+    }
+
     return 0;
 }
 

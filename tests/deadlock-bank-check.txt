@@ -1,4 +1,4 @@
-# Section 6 worked check case + all 4 request outcomes
+# Section 6 worked check case + all 4 request outcomes + post-denial valid request check
 P 5
 R 3
 
@@ -23,3 +23,4 @@ REQ T1 1 0 2
 REQ T4 3 3 0
 REQ T0 0 2 0
 REQ T1 9 0 0
+REQ T3 0 1 0

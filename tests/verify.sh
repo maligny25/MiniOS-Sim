@@ -156,8 +156,10 @@ if echo "$BANK_CHECK" | grep -q "Safe sequence: T1 T3 T0 T2 T4" && \
    echo "$BANK_CHECK" | grep -q "REQ T1 1 0 2 -> GRANTED" && \
    echo "$BANK_CHECK" | grep -q "REQ T4 3 3 0 -> WAIT: resources not available" && \
    echo "$BANK_CHECK" | grep -q "REQ T0 0 2 0 -> DENIED: unsafe state" && \
-   echo "$BANK_CHECK" | grep -q "REQ T1 9 0 0 -> DENIED: exceeds need"; then
-    echo "PASS: deadlock bank check case and all 4 request outcomes"
+   echo "$BANK_CHECK" | grep -q "REQ T1 9 0 0 -> DENIED: exceeds need" && \
+   echo "$BANK_CHECK" | grep -q "REQ T3 0 1 0 -> GRANTED" && \
+   echo "$BANK_CHECK" | grep -q "Safe sequence after requests: T1 T3 T0 T2 T4"; then
+    echo "PASS: deadlock bank check case, post-denial request, and consistent safe sequence"
     PASS=$((PASS + 1))
 else
     echo "FAIL: deadlock bank check case (out='$BANK_CHECK')"
