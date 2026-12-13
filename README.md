@@ -2,7 +2,7 @@
 
 A modular, tick-driven operating system simulator written in C11 (`-std=c11 -Wall -Wextra -pthread`) for **CEN 302 Operating Systems**.
 
-Milestone 1 (`m1`) implements a deterministic process lifecycle engine and CPU scheduler supporting five scheduling policies, preemption, context-switch overhead modeling, starvation aging, state-transition tracing, and automated policy comparison. Milestone 2 (`m2`, in progress) adds deterministic LCG variant/workload generation (`variant`), ThreadSanitizer verification (`make tsan`), POSIX thread synchronization (`sync`), and deadlock handling (`deadlock`).
+Milestone 1 (`m1`) implements a deterministic process lifecycle engine and CPU scheduler supporting five scheduling policies, preemption, context-switch overhead modeling, starvation aging, state-transition tracing, and automated policy comparison. Milestone 2 (`m2`) adds deterministic LCG variant/workload generation (`variant`), sanitizer verification (`make asan`, `make tsan`), real POSIX thread synchronization (`sync`: B1–B4), and deadlock avoidance/detection/recovery (`deadlock`: C1–C2).
 
 ---
 
@@ -16,16 +16,28 @@ MiniOS/
 │   ├── main.c                  # CLI parser, flag validation, and subcommand router
 │   ├── variant.h               # Deterministic LCG PRNG and variant generator API
 │   ├── variant.c               # Variant mapping (mod 36), --workload, and --refs
-│   └── sched/
-│       ├── sched.h             # PCB structure, process states, and scheduler API
-│       └── sched.c             # Discrete-tick simulation core, policies, and metrics
+│   ├── sched/
+│   │   ├── sched.h             # PCB structure, process states, and scheduler API
+│   │   └── sched.c             # Discrete-tick simulation core, policies, and metrics
+│   ├── sync/
+│   │   ├── csem.h              # Custom counting semaphore API (csem_t)
+│   │   ├── csem.c              # Counting semaphore built from mutex + condvar
+│   │   ├── sync.h              # Concurrency & synchronization subcommand API
+│   │   └── sync.c              # B1 race, B2 bounded buffer, B3 philosophers, B4 rw
+│   └── deadlock/
+│       ├── deadlock.h          # Deadlock module API
+│       └── deadlock.c          # C1 Banker's algorithm & C2 detection/recovery
 └── tests/
-    ├── verify.sh               # Automated CLI exit-code and regression test suite
-    ├── sched-io.txt            # Multi-burst CPU/I/O transitions & IDLE gap handling
-    ├── sched-rr-worked.txt     # Round-Robin FIFO queue ordering on simultaneous events
-    ├── sched-srtf-preempt.txt  # Shortest Remaining Time First preemption & tie-breaking
-    ├── sched-prio-aging.txt    # Preemptive Priority with aging & I/O return
-    └── sched-boundary.txt      # Boundary case: simultaneous arrival & quantum expiry
+    ├── verify.sh                   # Automated CLI exit-code and regression test suite
+    ├── sched-io.txt                # Multi-burst CPU/I/O transitions & IDLE gap handling
+    ├── sched-rr-worked.txt         # Round-Robin FIFO queue ordering on simultaneous events
+    ├── sched-srtf-preempt.txt      # Shortest Remaining Time First preemption & tie-breaking
+    ├── sched-prio-aging.txt        # Preemptive Priority with aging & I/O return
+    ├── sched-boundary.txt          # Boundary case: simultaneous arrival & quantum expiry
+    ├── deadlock-bank-check.txt     # Banker's check case & all 4 request outcomes
+    ├── deadlock-bank-unsafe.txt    # Initial UNSAFE state detection test
+    ├── deadlock-detect-victim.txt  # Deadlock cycle & higher-PID tie-breaker victim recovery
+    └── deadlock-detect-clean.txt   # Deadlock-free system verification (NO DEADLOCK)
 ```
 
 ---
@@ -35,7 +47,7 @@ MiniOS/
 | Subsystem | Assigned Variant | Target Milestone |
 | :--- | :--- | :--- |
 | **Extra Scheduler** | Multi-Level Feedback Queue (`MLFQ`) | Final |
-| **Synchronization Problem** | Readers-Writers (`rw`) | M2 |
+| **Synchronization Problem** | Readers-Writers (`rw`, writer-preference) | M2 |
 | **Memory Allocator** | Next Fit (`next`) | Final |
 | **Page Replacement** | Least Frequently Used (`LFU`) | Final |
 
@@ -49,16 +61,22 @@ Compile the project with strict warning checks enabled:
 make clean && make
 ```
 
+Compile with AddressSanitizer and UndefinedBehaviorSanitizer (`-fsanitize=address,undefined -g -O1`):
+
+```bash
+make clean && make asan
+```
+
 Compile with ThreadSanitizer (`-fsanitize=thread -g -O1`) for multi-threaded concurrency verification:
 
 ```bash
-make tsan
+make clean && make tsan
 ```
 
 Run the automated CLI exit-code and regression verification suite:
 
 ```bash
-make test
+make clean && make test
 ```
 
 ---
@@ -80,7 +98,23 @@ make test
 ./minios variant <student_id> [--workload | --refs]
 ```
 
-### Scheduler CLI Options
+### Run Synchronization & Concurrency Modules (`sync`)
+```bash
+./minios sync race -t <threads> -n <increments> [--unsafe]
+./minios sync pc -p <producers> -c <consumers> -b <buffer_size> -n <items> [--seed S]
+./minios sync philo -n <philosophers> -m <meals> --strategy <naive|ordered|waiter> [--seed S]
+./minios sync rw -r <readers> -w <writers> -n <ops> [--seed S] [--reader-pref] [--trace-order]
+```
+
+### Run Deadlock Avoidance & Detection (`deadlock`)
+```bash
+./minios deadlock bank <input_file>
+./minios deadlock detect <input_file>
+```
+
+---
+
+## Scheduler CLI Options
 
 | Flag | Description | Default |
 | :--- | :--- | :--- |
@@ -107,7 +141,7 @@ At each discrete tick $t$, events are processed in deterministic order:
 
 ---
 
-## Examples & Boundary Case Verification
+## Examples & Verification Cases
 
 ### Standard Scheduler Examples
 ```bash
@@ -164,6 +198,8 @@ Lines starting with `#` and blank lines are ignored. Each process entry follows:
 - Burst sequences must contain an odd number of positive integers (starting and ending with a CPU burst).
 - Lower numeric priority values represent higher scheduling priority (`0` is highest).
 
+---
+
 ## Synchronization Module (`sync`)
 
 All synchronization primitives are implemented in C11 using POSIX threads (`pthread_mutex_t` and `pthread_cond_t`) without `<semaphore.h>`, and verified for zero data races under ThreadSanitizer (`make tsan`).
@@ -177,15 +213,63 @@ Demonstrates critical-section protection versus unsynchronized concurrent update
 ./minios sync race -t 4 -n 500000 --unsafe
 ```
 
-* **Protected mode (default):** Acquires a `pthread_mutex_t` around each increment, deterministically producing `Actual == T * N`.
-* **Unsafe mode (`--unsafe`):** Performs unsynchronized `counter++` read-modify-write operations without locking. Due to thread interleaving and lost updates, `Actual` is non-deterministic and typically strictly less than `T * N` on multi-core runs (while completing faster due to the absence of lock contention). Because `--unsafe` is intentionally non-deterministic, `tests/verify.sh` asserts exact totals only in protected mode.
+- **Protected mode (default):** Acquires a `pthread_mutex_t` around each increment, deterministically producing `Actual == T * N`.
+- **Unsafe mode (`--unsafe`):** Performs unsynchronized `counter++` read-modify-write operations without locking. Due to thread interleaving and lost updates, `Actual` is non-deterministic and typically strictly less than `T * N` on multi-core runs.
 
 ### B2 — Producer-Consumer & Custom Counting Semaphore (`sync pc`)
 
 Implements a custom counting semaphore (`csem_t` in `src/sync/csem.c`) built from `pthread_mutex_t` and `pthread_cond_t` to coordinate `P` producers and `C` consumers over a circular bounded buffer of capacity `B` for `N` items:
 
 ```bash
-./minios sync pc -p 3 -c 4 -b 5 -n 10000
+./minios sync pc -p 2 -c 2 -b 4 -n 100 --seed 5
 ```
 
-* Verifies lossless, duplicate-free transfer by checking `Produced == N`, `Consumed == N`, and `ConsumedSum == N * (N + 1) / 2`.
+- Logs every `put` and `take` operation with timestamps and buffer occupancy, asserts `0 <= count <= B` on every transition, and verifies lossless, duplicate-free delivery (`Produced == N`, `Consumed == N`, `ConsumedSum == N * (N + 1) / 2`).
+
+### B3 — Dining Philosophers (`sync philo`)
+
+Compares deadlock-prone and deadlock-free fork acquisition strategies across `N` philosophers eating `M` meals each:
+
+```bash
+./minios sync philo -n 5 -m 100 --strategy naive
+./minios sync philo -n 5 -m 100 --strategy ordered --seed 7
+./minios sync philo -n 5 -m 100 --strategy waiter --seed 7
+```
+
+- **`naive`:** Acquires left fork then right fork. A watchdog detects stalled progress after 2 seconds, prints `DEADLOCK suspected` along with held/awaited forks per philosopher, and exits with status `2`.
+- **`ordered`:** Breaks circular wait by acquiring forks in strictly increasing fork index order.
+- **`waiter`:** Uses a counting semaphore (`csem_t` initialized to `N - 1`) to bound table concurrency, reporting per-philosopher meal counts and longest waiting time.
+
+### B4 — Readers-Writers (`sync rw`, Assigned Variant)
+
+Implements writer-preference Readers-Writers using `csem_t` and mutexes:
+
+```bash
+./minios sync rw -r 4 -w 2 -n 50 --seed 5
+./minios sync rw --trace-order
+./minios sync rw --reader-pref --trace-order
+```
+
+- Enforces mutual exclusion for writers (`active_readers == 0 && active_writers == 0` on entry) and blocks incoming readers once a writer is queued (`writer_gate_closed == 1`), reporting `MaxSimultaneousReaders`, `LongestWriterWait`, and `VERIFIED`.
+
+---
+
+## Deadlock Module (`deadlock`)
+
+### C1 — Banker's Algorithm (`deadlock bank`)
+
+Computes `Available` and `Need`, runs the safety check selecting the lowest eligible process ID at each step, and processes `REQ` entries in file order (`GRANTED`, `DENIED: exceeds need`, `WAIT: resources not available`, or `DENIED: unsafe state`):
+
+```bash
+./minios deadlock bank tests/deadlock-bank-check.txt
+./minios deadlock bank tests/deadlock-bank-unsafe.txt
+```
+
+### C2 — Deadlock Detection & Recovery (`deadlock detect`)
+
+Detects deadlocked processes from `AVAILABLE`, `ALLOCATION`, and `REQUEST` matrices. When a deadlock exists, terminates the victim holding the fewest total resource units (breaking ties by higher PID), releases its resources, and re-runs detection until `NO DEADLOCK`:
+
+```bash
+./minios deadlock detect tests/deadlock-detect-victim.txt
+./minios deadlock detect tests/deadlock-detect-clean.txt
+```

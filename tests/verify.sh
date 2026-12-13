@@ -71,10 +71,10 @@ fi
 check_exit "invalid producer count in sync pc (-p 0)" 1 ./minios sync pc -p 0 -c 2 -b 4 -n 100
 check_exit "invalid buffer size in sync pc (-b 0)" 1 ./minios sync pc -p 2 -c 2 -b 0 -n 100
 
-PC_OUT=$(./minios sync pc -p 3 -c 4 -b 5 -n 1000 2>&1)
+PC_OUT=$(./minios sync pc -p 2 -c 2 -b 1 -n 50 --seed 42 2>&1)
 PC_RC=$?
-if [ "$PC_RC" -eq 0 ] && echo "$PC_OUT" | grep -q "Produced: 1000 (sum=500500) | Consumed: 1000 (sum=500500) | ExpectedSum: 500500"; then
-    echo "PASS: sync pc bounded buffer (3P/4C, B=5, N=1000)"
+if [ "$PC_RC" -eq 0 ] && echo "$PC_OUT" | grep -q "Produced: 50 (sum=1275) | Consumed: 50 (sum=1275) | ExpectedSum: 1275"; then
+    echo "PASS: sync pc bounded buffer size 1 with --seed (2P/2C, B=1, N=50)"
     PASS=$((PASS + 1))
 else
     echo "FAIL: sync pc bounded buffer (exit=$PC_RC, out='$PC_OUT')"
@@ -85,23 +85,33 @@ fi
 check_exit "invalid philosopher count in sync philo (-n 1)" 1 ./minios sync philo -n 1 -m 10
 check_exit "invalid meal count in sync philo (-m 0)" 1 ./minios sync philo -n 5 -m 0
 
-PHILO_MIN_OUT=$(./minios sync philo -n 2 -m 200 2>&1)
-PHILO_MIN_RC=$?
-if [ "$PHILO_MIN_RC" -eq 0 ] && echo "$PHILO_MIN_OUT" | grep -q "ExpectedMeals: 400 | ActualMeals: 400 | AllPhilosComplete: yes"; then
-    echo "PASS: sync philo ordered mode minimum philosophers (-n 2 x 200 meals = 400)"
+PHILO_ORD_OUT=$(./minios sync philo -n 2 -m 50 --strategy ordered --seed 7 2>&1)
+PHILO_ORD_RC=$?
+if [ "$PHILO_ORD_RC" -eq 0 ] && echo "$PHILO_ORD_OUT" | grep -q "ExpectedMeals: 100 | ActualMeals: 100 | AllPhilosComplete: yes"; then
+    echo "PASS: sync philo ordered strategy (-n 2 x 50 meals = 100)"
     PASS=$((PASS + 1))
 else
-    echo "FAIL: sync philo ordered mode minimum philosophers (exit=$PHILO_MIN_RC, out='$PHILO_MIN_OUT')"
+    echo "FAIL: sync philo ordered strategy (exit=$PHILO_ORD_RC, out='$PHILO_ORD_OUT')"
     FAIL=$((FAIL + 1))
 fi
 
-PHILO_DL_OUT=$(./minios sync philo -n 5 -m 100 --deadlock 2>&1)
-PHILO_DL_RC=$?
-if [ "$PHILO_DL_RC" -eq 0 ] && echo "$PHILO_DL_OUT" | grep -q "Deadlock detected (5/5 philosophers"; then
-    echo "PASS: sync philo --deadlock mode (5/5 circular wait detected)"
+PHILO_WAIT_OUT=$(./minios sync philo -n 4 -m 30 --strategy waiter --seed 7 2>&1)
+PHILO_WAIT_RC=$?
+if [ "$PHILO_WAIT_RC" -eq 0 ] && echo "$PHILO_WAIT_OUT" | grep -q "ExpectedMeals: 120 | ActualMeals: 120 | AllPhilosComplete: yes"; then
+    echo "PASS: sync philo waiter strategy (-n 4 x 30 meals = 120)"
     PASS=$((PASS + 1))
 else
-    echo "FAIL: sync philo --deadlock mode (exit=$PHILO_DL_RC, out='$PHILO_DL_OUT')"
+    echo "FAIL: sync philo waiter strategy (exit=$PHILO_WAIT_RC, out='$PHILO_WAIT_OUT')"
+    FAIL=$((FAIL + 1))
+fi
+
+PHILO_DL_OUT=$(./minios sync philo -n 5 -m 100 --strategy naive 2>&1)
+PHILO_DL_RC=$?
+if [ "$PHILO_DL_RC" -eq 2 ] && echo "$PHILO_DL_OUT" | grep -q "DEADLOCK suspected"; then
+    echo "PASS: sync philo --strategy naive watchdog deadlock detection (exit=2)"
+    PASS=$((PASS + 1))
+else
+    echo "FAIL: sync philo --strategy naive (exit=$PHILO_DL_RC, out='$PHILO_DL_OUT')"
     FAIL=$((FAIL + 1))
 fi
 
@@ -109,26 +119,17 @@ fi
 check_exit "invalid reader count in sync rw (-r 0)" 1 ./minios sync rw -r 0 -w 2 -n 10
 check_exit "invalid writer count in sync rw (-w 0)" 1 ./minios sync rw -r 2 -w 0 -n 10
 
-RW_RP_OUT=$(./minios sync rw -r 4 -w 2 -n 500 2>&1)
-RW_RP_RC=$?
-if [ "$RW_RP_RC" -eq 0 ] && echo "$RW_RP_OUT" | grep -q "Reads: 2000/2000 | Writes: 1000/1000 | FinalValue: 1000"; then
-    echo "PASS: sync rw reader-pref mode (Reads=2000, Writes=1000, FinalValue=1000)"
+RW_WP_OUT=$(./minios sync rw -r 4 -w 2 -n 50 --seed 11 2>&1)
+RW_WP_RC=$?
+if [ "$RW_WP_RC" -eq 0 ] && echo "$RW_WP_OUT" | grep -q "Reads: 200/200 | Writes: 100/100 | FinalValue: 100" && echo "$RW_WP_OUT" | grep -q "^VERIFIED$"; then
+    echo "PASS: sync rw writer-pref default with --seed and VERIFIED"
     PASS=$((PASS + 1))
 else
-    echo "FAIL: sync rw reader-pref mode (exit=$RW_RP_RC, out='$RW_RP_OUT')"
+    echo "FAIL: sync rw writer-pref mode (exit=$RW_WP_RC, out='$RW_WP_OUT')"
     FAIL=$((FAIL + 1))
 fi
 
-RW_WP_OUT=$(./minios sync rw -r 4 -w 2 -n 500 --writer-pref 2>&1)
-RW_WP_RC=$?
-if [ "$RW_WP_RC" -eq 0 ] && echo "$RW_WP_OUT" | grep -q "Reads: 2000/2000 | Writes: 1000/1000 | FinalValue: 1000"; then
-    echo "PASS: sync rw --writer-pref mode (Reads=2000, Writes=1000, FinalValue=1000)"
-    PASS=$((PASS + 1))
-else
-    echo "FAIL: sync rw --writer-pref mode (exit=$RW_WP_RC, out='$RW_WP_OUT')"
-    FAIL=$((FAIL + 1))
-fi
-RW_ORD_RP=$(./minios sync rw --trace-order 2>&1)
+RW_ORD_RP=$(./minios sync rw --reader-pref --trace-order 2>&1)
 if echo "$RW_ORD_RP" | grep -q "Policy: reader-pref | ControlledSequence: R1 -> W1 -> R2 | EntryOrder: R1 -> R2 -> W1"; then
     echo "PASS: sync rw --trace-order reader-pref allows R2 ahead of queued W1 (R1 -> R2 -> W1)"
     PASS=$((PASS + 1))
@@ -137,7 +138,7 @@ else
     FAIL=$((FAIL + 1))
 fi
 
-RW_ORD_WP=$(./minios sync rw --writer-pref --trace-order 2>&1)
+RW_ORD_WP=$(./minios sync rw --trace-order 2>&1)
 if echo "$RW_ORD_WP" | grep -q "Policy: writer-pref | ControlledSequence: R1 -> W1 -> R2 | EntryOrder: R1 -> W1 -> R2"; then
     echo "PASS: sync rw --trace-order writer-pref blocks R2 behind queued W1 (R1 -> W1 -> R2)"
     PASS=$((PASS + 1))
